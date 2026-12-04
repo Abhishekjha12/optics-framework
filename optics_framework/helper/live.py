@@ -37,6 +37,7 @@ from optics_framework.common.agent_core import (
     TYPED_VALUE_PARAMS,
     Field,
     Focus,
+    RecorderNote,
     Value,
     bind,
     keyword_line,
@@ -199,6 +200,8 @@ class SaveResult:
     step_count: int
     appended_module: bool
     appended_test_case: bool
+    notes: List[RecorderNote] = field(default_factory=list)
+    has_assert: bool = False
 
 
 _CONFIG_KEYS = frozenset({
@@ -382,6 +385,7 @@ class LiveController:
         self._nl_available: Optional[bool] = None
         self._agent_elements: set[str] = set()
         self._secret_names: set[str] = set()
+        self._nl_notes: List[RecorderNote] = []
         self._focus = Focus()
 
     # -- Logging ------------------------------------------------------------------
@@ -816,8 +820,11 @@ class LiveController:
             shutil.copytree(self._artifacts_dir, destination)
             artifacts_path = destination
 
+        notes = list(self._nl_notes)
+        has_assert = any(kw.lower().replace(" ", "_") == "assert_presence" for kw, _ in self.recorded)
         # One module per /save; clear the buffer for the next one.
         self.recorded = []
+        self._nl_notes = []
         self.saved = True
         return SaveResult(
             modules_path=modules_path,
@@ -829,6 +836,8 @@ class LiveController:
             step_count=step_count,
             appended_module=module_exists,
             appended_test_case=test_case_exists,
+            notes=notes,
+            has_assert=has_assert,
         )
 
     @staticmethod
@@ -1221,6 +1230,8 @@ class LiveController:
             pagesource_provider=self.page_source,
             max_steps=settings.max_steps,
             curate_on_done=True,
+            assert_on_done=settings.assert_on_done,
+            strict_element_match=self.config.strict_element_match,
             vision=settings.vision,
             escalation_llm=self._escalation_llm(llm, settings.escalation_model),
         )
@@ -1341,6 +1352,9 @@ class LiveController:
         if steps:
             self.recorded.extend(steps)
             self.saved = False
+        for note in result.notes:
+            if note not in self._nl_notes:
+                self._nl_notes.append(note)
 
     def _elements_to_save(self, present: set[str], only: set[str] | None = None) -> Iterator[tuple[str, str]]:
         """Session element rows not in ``present`` (and in ``only`` when given), with secrets redacted."""

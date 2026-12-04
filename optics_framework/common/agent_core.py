@@ -11,7 +11,7 @@ import shlex
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from optics_framework.common import utils
 from optics_framework.common.driver_interface import DriverInterface
@@ -660,6 +660,17 @@ def _title(keyword: str) -> str:
     return " ".join(word.capitalize() for word in keyword.split("_") if word)
 
 
+NoteKind = Literal["number", "secret", "check_not_recorded"]
+
+
+@dataclass(frozen=True)
+class RecorderNote:
+    """One structured note produced while recording steps."""
+
+    kind: NoteKind
+    message: str
+
+
 class Recorder:
     """Successful steps as CSV-runner rows by step number; ``elements`` keep real values and the CSV redacts secrets."""
 
@@ -669,7 +680,7 @@ class Recorder:
         self.elements: dict[str, list[str]] = {}
         self.secrets: set[str] = set()
         self._rows: list[tuple[int, str, list[str]]] = []
-        self._notes: list[tuple[int, str]] = []
+        self._notes: list[tuple[int, RecorderNote]] = []
 
     @property
     def steps(self) -> list[tuple[str, list[str]]]:
@@ -677,6 +688,10 @@ class Recorder:
 
     @property
     def notes(self) -> list[str]:
+        return list(dict.fromkeys(note.message for _, note in self._notes))
+
+    @property
+    def structured_notes(self) -> list[RecorderNote]:
         return list(dict.fromkeys(note for _, note in self._notes))
 
     def _literal(self, value: str) -> str:
@@ -692,9 +707,9 @@ class Recorder:
         self.elements[name] = list(found.save)
         numbers = re.findall(r"\d+", found.save[-1]) if utils.determine_element_type(found.save[-1]) == "Text" else []
         if numbers:
-            self._notes.append((n, (
+            self._notes.append((n, RecorderNote("number", (
                 f"{name} holds the number {' '.join(numbers)}: if it can change between runs, "
-                "keep only the words around it, or assert it as data")))
+                "keep only the words around it, or assert it as data"))))
         return name
 
     def add(self, n: int, p: Prepared, secret: bool = False, hint: str = "") -> None:
@@ -706,24 +721,33 @@ class Recorder:
                     values[name] = _var(self._element(n, *p.targets[name]))
                 elif secret and name == VALUE_PARAMS.get(call.keyword):
                     held = secret_element(self.elements, self.secrets, hint, value, self.existing)
-                    self._notes.append((n, (
+                    self._notes.append((n, RecorderNote("secret", (
                         f"replace {REDACTED} for {held} before running: "
                         f"write it as @:value or set it with Read Data,{_var(held)},ENV:NAME"
-                    )))
+                    ))))
                     values[name] = _var(held)
                 else:
                     values[name] = self._literal(value)
             self._rows.append((n, call.keyword, runner_params(self.keywords.get(call.keyword), values)))
 
-    def add_check(self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot) -> None:
+    def add_check(
+        self, n: int, present: Sequence[str], absent: Sequence[str], snap: Snapshot,
+        strict: bool = False, dedup: bool = False,
+    ) -> None:
         """Record a passed check as ``assert_presence``; what has no keyword form becomes a note."""
-        items, notes = recordable_present(present, snap)
+        items, notes = recordable_present(present, snap, strict=strict)
         if absent:
             notes.append("absent checks are not recordable as keywords")
-        self._notes += [(n, note) for note in notes]
         if items:
-            values = {"elements": self._literal("|".join(items)), "rule": "all"}
-            self._rows.append((n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values)))
+            values = {"elements": self._literal(utils.join_locators(items)), "rule": "all"}
+            row = (n, "assert_presence", runner_params(self.keywords.get("assert_presence"), values))
+            if not (dedup and self._rows and self._rows[-1][1:] == row[1:]):
+                self._rows.append(row)
+        self._notes += [(n, RecorderNote("check_not_recorded", note)) for note in notes]
+
+    def add_note(self, n: int, message: str, *, kind: NoteKind = "check_not_recorded") -> None:
+        """Record a structured note associated with step ``n``."""
+        self._notes.append((n, RecorderNote(kind=kind, message=message)))
 
     def keep(self, numbers: Collection[int]) -> None:
         """Keep only the rows of steps ``numbers`` and the elements they still use."""
@@ -798,10 +822,11 @@ class AgentSession:
 
     def __init__(
         self, read: Read, run: Run, keywords: Keywords, elements: Mapping[str, Sequence[str]] | None = None,
-        loop_limit: int | None = None,
+        loop_limit: int | None = None, strict_element_match: bool = False,
     ) -> None:
         self.read, self.run, self.keywords, self.elements = read, run, keywords, elements
         self.loop_limit = loop_limit
+        self.strict_element_match = strict_element_match
         self.refs = RefTable()
         self.steps: list[Step] = []
         self.recorder = Recorder(keywords, elements)
@@ -999,7 +1024,9 @@ class AgentSession:
         step = Step(Action("check", present=tuple(present), absent=tuple(absent)), passed, verdict, after=snap)
         if record:
             if passed:
-                self.recorder.add_check(len(self.steps) + 1, present, absent, snap)
+                self.recorder.add_check(
+                    len(self.steps) + 1, present, absent, snap, strict=self.strict_element_match,
+                )
             self.steps.append(step)
         self._fresh = len(self.steps)
         return step

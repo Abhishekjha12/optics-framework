@@ -264,6 +264,14 @@ ocr_while_waiting: true  # on by default; set to false to turn off
 project_path: "./tests"
 ```
 
+## Natural Language Agent (`optics live`)
+### nl_agent
+- What it does: Configures natural-language mode (`Ctrl-N`) in `optics live`.
+  - `vision`: `"auto"` (default), `"always"`, or `"never"`.
+  - `max_steps`: Maximum turns per instruction (default `15`).
+  - `escalation_model`: Optional model name used when a turn needs escalation.
+  - `assert_on_done`: Auto-append an `Assert Presence` step from the `done` turn's `expect_present` when saving NL runs (default `false`; set `true` to enable). Partial-row `expect_present` text is saved when `strict_element_match` is `false` (preferring a replayable tree locator when available); `/save` prints a warning if no check could be saved (for example `strict_element_match: true` with partial text, `expect_absent` only, or `done_unverified`). Replay relies on `optics execute` to capture failure screenshots and page source.
+
 ## Best Practices ✅
 - Enable only what you need: Disabled sources reduce overhead
 - Use appropriate OCR: EasyOCR for accuracy, Pytesseract for speed

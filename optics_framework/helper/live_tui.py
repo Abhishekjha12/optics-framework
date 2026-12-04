@@ -940,6 +940,14 @@ class LiveTUI:
         if result.artifacts_path:
             count = len(os.listdir(result.artifacts_path))
             self._info(f"Snapshotted {count} artifact(s) → {result.artifacts_path}")
+        has_assert = getattr(result, "has_assert", False)
+        for note in getattr(result, "notes", ()):
+            if note.kind == "check_not_recorded" and not has_assert:
+                self._info(
+                    f"⚠ No success check was added: {note.message.rstrip('.')}. Add an Assert Presence step by hand."
+                )
+            else:
+                self._info(f"⚠ {note.message}")
 
     def _pause_for_save(self) -> None:
         if not self._commands:

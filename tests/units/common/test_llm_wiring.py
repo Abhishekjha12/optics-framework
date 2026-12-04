@@ -2,21 +2,26 @@ import types
 from unittest.mock import MagicMock
 
 
-from optics_framework.common.nl_agent import AgentStep, AgentResult, ExecResult
+from optics_framework.common.agent_core import RecorderNote
+from optics_framework.common.config_handler import Config
+from optics_framework.common.error import Code, OpticsError
+from optics_framework.common.nl_agent import AgentResult, AgentStep, ExecResult
 from optics_framework.helper.live import LiveController
-from optics_framework.common.error import OpticsError, Code
 from tests.units.fakes import given
 
 
 def _bare_controller():
     """A LiveController shell that skips the heavy __init__ (no device/session)."""
     ctrl = LiveController.__new__(LiveController)
+    ctrl.config = Config()
     ctrl.recorded = []
     ctrl.saved = True
     ctrl._nl_available = None
     ctrl._action_keyword = MagicMock()
     ctrl._nl_new_elements = {}
     ctrl._agent_elements = set()
+    ctrl._secret_names = set()
+    ctrl._nl_notes = []
     return ctrl
 
 
@@ -111,3 +116,21 @@ class TestRunNaturalLanguage:
         summary = ctrl.run_natural_language("do it", on_step=lambda s: None)
         assert summary.status == "FAIL"
         assert "llm_models" in (summary.message or "")
+
+    def test_committed_done_collects_structured_notes_on_bare_controller(self, monkeypatch):
+        ctrl = _bare_controller()
+        d1, e1 = _keyword_step("press_element", ["A"], ok=True)
+        note = RecorderNote("check_not_recorded", "absent checks are not recordable as keywords")
+        result = AgentResult(
+            status="done",
+            successful_steps=[("press_element", ["A"])],
+            notes=[note],
+            message="Done",
+        )
+        monkeypatch.setattr(ctrl, "_get_nl_agent", lambda: FakeAgent(result, [d1, e1]))
+
+        summary = ctrl.run_natural_language("do it", on_step=lambda s: None)
+        assert summary.status == "PASS"
+        assert ctrl.recorded == [("press_element", ["A"])]
+        assert ctrl.saved is False
+        assert ctrl._nl_notes == [note]

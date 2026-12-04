@@ -699,34 +699,70 @@ def _text_rung(label: str) -> str:
     return label if utils.determine_element_type(label) == "Text" else f"text={label}"
 
 
-def recordable_present(present: Sequence[str], snap: Snapshot) -> tuple[list[str], list[str]]:
+def _prefer_tree_row(rows: Iterable[Row]) -> Row | None:
+    """Return the first tree-backed row if any, else the first OCR row."""
+    first: Row | None = None
+    for row in rows:
+        if not row.ocr:
+            return row
+        if first is None:
+            first = row
+    return first
+
+
+def recordable_present(present: Sequence[str], snap: Snapshot, strict: bool = False) -> tuple[list[str], list[str]]:
     """``present`` items as ``assert_presence`` elements, and notes for the items left out."""
     items: list[str] = []
     notes: list[str] = []
     for item in (raw.strip() for raw in present):
         if item:
-            element, note = _recordable(item, snap)
+            element, note = _recordable(item, snap, strict=strict)
             items += [element] if element else []
             notes += [note] if note else []
     return items, notes
 
 
-def _recordable(item: str, snap: Snapshot) -> tuple[str, str]:
+def _recordable(item: str, snap: Snapshot, strict: bool = False) -> tuple[str, str]:
     """One ``present`` item as an element, or the note on why it is left out."""
     if REF_RE.match(item):
-        row = snap.row(item)
-        rungs = _saved_rungs(row, _locator_rungs(row, snap)) if row is not None else []
-        if rungs:
-            return rungs[0], ""
-        why = "is not on the screen" if row is None else "has no locator or text"
-        return "", f"{item} {why}, so it was not recorded"
+        return _recordable_ref(item, snap)
     if utils.determine_element_type(item) != "Text":
         return item, ""
-    text = fold(item.removeprefix("text="))
-    row = next((r for r in snap.all_rows if r.label and fold(r.label) == text), None)
+    plain = item.removeprefix("text=")
+    text = fold(plain)
+    row = _prefer_tree_row(r for r in snap.all_rows if r.label and fold(r.label) == text)
     if row is not None:
         return _text_rung(row.label), ""
+    if not strict:
+        rung = _partial_text_rung(plain, text, snap)
+        if rung is not None:
+            return rung, ""
     return "", f'"{item}" is not the whole text of a row, so it was not recorded'
+
+
+def _recordable_ref(item: str, snap: Snapshot) -> tuple[str, str]:
+    """Return a saved rung for screen ref ``item``, or the note on why it is left out."""
+    row = snap.row(item)
+    if row is None:
+        return "", f"{item} is not on the screen, so it was not recorded"
+    rungs = _saved_rungs(row, _locator_rungs(row, snap))
+    if rungs:
+        return rungs[0], ""
+    return "", f"{item} has no locator or text, so it was not recorded"
+
+
+def _partial_text_rung(plain: str, text: str, snap: Snapshot) -> str | None:
+    """Return a saved locator or text rung when ``text`` matches part of a row label."""
+    if not text:
+        return None
+    row = _prefer_tree_row(r for r in snap.all_rows if r.label and text in fold(r.label))
+    if row is None:
+        return None
+    if not row.ocr:
+        live = _locator_rungs(row, snap)
+        if live:
+            return _saved_rungs(row, live)[0]
+    return _text_rung(plain)
 
 
 def snake_words(text: str) -> list[str]:

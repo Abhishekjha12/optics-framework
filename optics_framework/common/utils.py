@@ -11,7 +11,7 @@ import types
 import numpy as np
 from enum import Enum
 from datetime import timezone, timedelta
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Protocol, Tuple, Any, Union, get_origin, get_args
 from urllib.parse import urlsplit
@@ -1504,23 +1504,47 @@ def bboxes_from_webelements(
 
 
 _STRUCTURED = ("XPath", "CSS")
+_SPLIT_ESCAPE_RE = re.compile(r"\\([\\|])")
+
+
+def join_locators(elements: Sequence[str]) -> str:
+    """Join ``elements`` with ``|``, escaping ``\\`` and ``|`` inside non-structured targets so ``split_locators`` round-trips them."""
+    return "|".join(
+        el if determine_element_type(el) in _STRUCTURED else el.replace("\\", "\\\\").replace("|", "\\|")
+        for el in elements
+    )
 
 
 def split_locators(elements: str) -> list[str]:
     """The locators in a ``|``-separated list; in an XPath or CSS locator a ``|`` inside quotes, brackets or
-    parentheses stays in its locator, while plain text and image names end at the next ``|``."""
+    parentheses stays in its locator, while plain text and image names end at the next unescaped ``|``."""
     parts, start = [], 0
     while True:
         end = _locator_end(elements, start)
-        parts.append(elements[start:end])
+        part = elements[start:end]
+        if determine_element_type(part) not in _STRUCTURED:
+            part = _SPLIT_ESCAPE_RE.sub(r"\1", part)
+        parts.append(part)
         if end == len(elements):
             return parts
         start = end + 1
 
 
+def _plain_end(text: str, start: int) -> int:
+    """Where a non-structured locator ends: at the first unescaped ``|``."""
+    i = start
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text) and text[i + 1] in ("\\", "|"):
+            i += 2
+            continue
+        if text[i] == "|":
+            return i
+        i += 1
+    return len(text)
+
+
 def _locator_end(text: str, start: int) -> int:
-    plain = text.find("|", start)
-    plain = len(text) if plain < 0 else plain
+    plain = _plain_end(text, start)
     end, closed = _structured_end(text, start)
     if determine_element_type(text[start:plain]) in _STRUCTURED:
         return end
